@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Streamlit App: Market-Making Portfolio Hedging with EKF-PCA & Rolling PCA Window Analysis
+Streamlit App: Market-Making Portfolio Hedging with EKF-PCA & Automatic Rolling PCA Window Analysis
 Based on tr8dr’s 2015 framework “Market-Making Portfolio & Hedging” and 
 using an EKF-PCA approach (inspired by Kang et al. (2020)) for smoothing PCA betas.
 
@@ -11,7 +11,8 @@ This app:
   - Applies an EKF-PCA (an extended Kalman filter variant) to smooth these betas.
   - Optimizes hedge scaling by minimizing the determinant of the residual covariance.
   - Categorizes tokens (assets) into long, short, and the “most hedged” and displays results.
-  - Additionally, it provides a tool to evaluate candidate rolling window sizes for the PCA.
+  - Automatically runs a rolling PCA window analysis after the hedging pipeline,
+    to help determine an optimal window size.
   
 Author: [Your Name]
 Date: [Current Date]
@@ -168,7 +169,7 @@ def ekf_pca(betas, n_assets, n_components, Q_scale=1e-3, R_scale=1e-3):
     b_hat[0] = betas[0]
 
     for t in range(1, num_steps):
-        x_pred = x  # Identity transition
+        x_pred = x  # Identity state transition
         P_pred = P + Q
 
         z = betas[t].flatten()
@@ -222,9 +223,6 @@ def categorize_positions(res_df):
 # 7. Rolling PCA Window Analysis Functions
 # ====================================================
 def rolling_pca_explained_variance(df, window, n_components=2):
-    """
-    Compute the cumulative explained variance of the first n_components over each rolling window.
-    """
     explained_variances = []
     for t in range(window, len(df) + 1):
         window_data = df.iloc[t-window:t]
@@ -234,10 +232,6 @@ def rolling_pca_explained_variance(df, window, n_components=2):
     return np.array(explained_variances)
 
 def rolling_pca_pc1_loadings_variance(df, window):
-    """
-    Compute the variance across windows of the PC1 loadings.
-    Returns the average variance of PC1 loadings (a measure of stability).
-    """
     pc1_loadings = []
     for t in range(window, len(df) + 1):
         window_data = df.iloc[t-window:t]
@@ -251,11 +245,10 @@ def rolling_pca_pc1_loadings_variance(df, window):
 
 def run_rolling_pca_analysis():
     """
-    Evaluate candidate rolling window sizes using the loaded market data (scaled_price_df).
+    Evaluate candidate rolling window sizes using the processed market data stored in session_state.
     Displays a table and plots of average explained variance and PC1 loadings stability.
     """
-    # Use globals().get() to safely retrieve scaled_price_df
-    data = globals().get('scaled_price_df', None)
+    data = st.session_state.get("scaled_price_df", None)
     if data is None or data.empty:
         st.error("Market data not loaded. Please run the hedging pipeline first.")
         return
@@ -280,21 +273,19 @@ def run_rolling_pca_analysis():
     st.subheader("Rolling PCA Window Analysis Results")
     st.write(results_df)
     
-    # Plot explained variance vs window size
     fig1, ax1 = plt.subplots(figsize=(10, 5))
     ax1.plot(candidate_windows, avg_explained_means, marker='o', linestyle='-', label="Avg Explained Variance (2 PCs)")
     ax1.set_xlabel("Rolling Window Size (days)")
-    ax1.set_ylabel("Avg Cumulative Explained Variance")
+    ax1.set_ylabel("Avg. Cumulative Explained Variance")
     ax1.set_title("Rolling PCA: Explained Variance vs. Window Size")
     ax1.grid(True)
     ax1.legend()
     st.pyplot(fig1)
     
-    # Plot PC1 loadings stability vs window size
     fig2, ax2 = plt.subplots(figsize=(10, 5))
     ax2.plot(candidate_windows, pc1_stabilities, marker='o', linestyle='-', color='red', label="Avg PC1 Loadings Variance")
     ax2.set_xlabel("Rolling Window Size (days)")
-    ax2.set_ylabel("Avg Variance of PC1 Loadings")
+    ax2.set_ylabel("Avg. Variance of PC1 Loadings")
     ax2.set_title("Rolling PCA: PC1 Loadings Stability vs. Window Size")
     ax2.grid(True)
     ax2.legend()
@@ -303,10 +294,10 @@ def run_rolling_pca_analysis():
 # ====================================================
 # 8. Main Asynchronous Function (Portfolio Hedging Pipeline)
 # ====================================================
-global res_df, scaled_price_df
+global res_df
 
 async def main():
-    global res_df, scaled_price_df, Q_t, B_final, optimal_omega
+    global res_df
     # Connect to Kraken with rate limiting enabled
     exchange = ccxt.kraken({'enableRateLimit': True})
     try:
@@ -346,26 +337,27 @@ async def main():
     # Scaling
     scaler = StandardScaler()
     scaled_prices = scaler.fit_transform(price_df_fd)
-    global scaled_price_df
-    scaled_price_df = pd.DataFrame(scaled_prices, index=price_df_fd.index, columns=price_df_fd.columns)
+    scaled_price_df_local = pd.DataFrame(scaled_prices, index=price_df_fd.index, columns=price_df_fd.columns)
     logging.info("Data scaling completed.")
+    
+    # Save processed market data to session state for later use in window analysis
+    st.session_state["scaled_price_df"] = scaled_price_df_local
 
     # Rolling PCA: capturing time-varying factor loadings
-    window_size = 60
+    window_size = 30
     n_components = 2
-    betas = rolling_pca(scaled_price_df, window=window_size, n_components=n_components)
+    betas = rolling_pca(scaled_price_df_local, window=window_size, n_components=n_components)
     if betas.size == 0:
         logging.error("No rolling PCA betas computed – insufficient data.")
         return
 
     n_assets = betas.shape[1]
-    # Use EKF-PCA to smooth the rolling PCA betas
     smoothed_betas = ekf_pca(betas, n_assets, n_components, Q_scale=1e-3, R_scale=1e-3)
-    B_final = smoothed_betas[-1]  # Use the last smoothed beta vector
+    B_final = smoothed_betas[-1]
 
-    # Use last row of scaled_price_df as current portfolio positions Q_t
-    Q_t = scaled_price_df.iloc[-1].values
-    cov_matrix = np.cov(scaled_price_df.T) + 1e-8 * np.eye(n_assets)
+    # Use the last row of scaled_price_df_local as current portfolio positions Q_t
+    Q_t = scaled_price_df_local.iloc[-1].values
+    cov_matrix = np.cov(scaled_price_df_local.T) + 1e-8 * np.eye(n_assets)
 
     # Optimization: find hedge scaling vector omega that minimizes the determinant of the residual covariance
     objective = lambda omega: det_objective(omega, Q_t, B_final, cov_matrix)
@@ -377,7 +369,7 @@ async def main():
         optimal_omega = result.x
         residual_q = Q_t - np.dot(B_final, optimal_omega)
         res_df = pd.DataFrame({
-            'Asset': scaled_price_df.columns,
+            'Asset': scaled_price_df_local.columns,
             'Original_Position': Q_t,
             'Hedged_Position': np.dot(B_final, optimal_omega),
             'Residual_Position': residual_q
@@ -390,6 +382,9 @@ async def main():
         logging.error(f"Optimization failed: {result.message}")
         st.error(f"Optimization failed: {result.message}")
         return
+
+    # Automatically run the rolling PCA window analysis after the pipeline
+    run_rolling_pca_analysis()
 
 # ====================================================
 # 9. Run the Pipeline and Display Results with Streamlit
@@ -417,12 +412,9 @@ This app implements a portfolio hedging framework inspired by tr8dr's 2015 post 
 It uses a rolling PCA to capture time-varying factor loadings and applies an Extended Kalman Filter–based PCA (EKF-PCA) to smooth the PCA betas.  
 The optimization minimizes the determinant of the residual covariance to achieve an optimal hedge.
 
-Additionally, you can test different rolling window sizes for the PCA using the tool below.
+The hedging pipeline will run and, once completed, the app will automatically run a rolling PCA window analysis to help determine an optimal window size.
 """)
 
 if st.button("Run Hedging Pipeline"):
     run_pipeline()
-    st.success("Hedging pipeline completed and results displayed.")
-
-if st.button("Test Rolling PCA Window Sizes"):
-    run_rolling_pca_analysis()
+    st.success("Hedging pipeline and rolling PCA analysis completed.")
