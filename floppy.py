@@ -428,9 +428,10 @@ The optimization minimizes the determinant of the residual covariance to achieve
 Additionally, you can test different rolling window sizes for the PCA using the tool below.
 """)
 
-if st.button("Test Rolling PCA Window Sizes"):
-    run_rolling_pca_analysis()
     
 if st.button("Run Hedging Pipeline"):
     run_pipeline()
     st.success("Hedging pipeline completed and results displayed.")
+
+if st.button("Test Rolling PCA Window Sizes"):
+    run_rolling_pca_analysis()
