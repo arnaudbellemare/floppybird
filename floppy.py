@@ -11,8 +11,7 @@ This app:
   - Applies an EKF-PCA (an extended Kalman filter variant) to smooth these betas.
   - Optimizes hedge scaling by minimizing the determinant of the residual covariance.
   - Categorizes tokens (assets) into long, short, and the “most hedged” and displays results.
-  - Automatically runs a rolling PCA window analysis after the hedging pipeline,
-    to help determine an optimal window size.
+  - Automatically runs a rolling PCA window analysis after running the pipeline.
   
 Author: [Your Name]
 Date: [Current Date]
@@ -169,7 +168,7 @@ def ekf_pca(betas, n_assets, n_components, Q_scale=1e-3, R_scale=1e-3):
     b_hat[0] = betas[0]
 
     for t in range(1, num_steps):
-        x_pred = x  # Identity state transition
+        x_pred = x
         P_pred = P + Q
 
         z = betas[t].flatten()
@@ -223,6 +222,9 @@ def categorize_positions(res_df):
 # 7. Rolling PCA Window Analysis Functions
 # ====================================================
 def rolling_pca_explained_variance(df, window, n_components=2):
+    """
+    Compute the cumulative explained variance of the first n_components over each rolling window.
+    """
     explained_variances = []
     for t in range(window, len(df) + 1):
         window_data = df.iloc[t-window:t]
@@ -232,6 +234,10 @@ def rolling_pca_explained_variance(df, window, n_components=2):
     return np.array(explained_variances)
 
 def rolling_pca_pc1_loadings_variance(df, window):
+    """
+    Compute the variance across windows of the PC1 loadings.
+    Returns the average variance of PC1 loadings (a measure of stability).
+    """
     pc1_loadings = []
     for t in range(window, len(df) + 1):
         window_data = df.iloc[t-window:t]
@@ -257,7 +263,7 @@ def run_rolling_pca_analysis():
     avg_explained_means = []
     pc1_stabilities = []
     
-    results_df = pd.DataFrame(columns=["Window Size", "Avg Explained Variance", "Avg PC1 Loadings Variance"])
+    rows = []
     for w in candidate_windows:
         exp_var = rolling_pca_explained_variance(data, window=w, n_components=2)
         avg_explained = np.mean(exp_var)
@@ -266,10 +272,11 @@ def run_rolling_pca_analysis():
         stability = rolling_pca_pc1_loadings_variance(data, window=w)
         pc1_stabilities.append(stability)
         
-        results_df = results_df.append({"Window Size": w,
-                                        "Avg Explained Variance": avg_explained,
-                                        "Avg PC1 Loadings Variance": stability}, ignore_index=True)
+        rows.append({"Window Size": w,
+                     "Avg Explained Variance": avg_explained,
+                     "Avg PC1 Loadings Variance": stability})
     
+    results_df = pd.DataFrame(rows)
     st.subheader("Rolling PCA Window Analysis Results")
     st.write(results_df)
     
@@ -340,7 +347,7 @@ async def main():
     scaled_price_df_local = pd.DataFrame(scaled_prices, index=price_df_fd.index, columns=price_df_fd.columns)
     logging.info("Data scaling completed.")
     
-    # Save processed market data to session state for later use in window analysis
+    # Store processed market data in session_state for later use in rolling PCA analysis
     st.session_state["scaled_price_df"] = scaled_price_df_local
 
     # Rolling PCA: capturing time-varying factor loadings
