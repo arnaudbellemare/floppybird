@@ -1,0 +1,8 @@
+ccxt
+numpy
+pandas
+matplotlib
+scikit-learn
+scipy
+nest_asyncio
+streamlit
