@@ -131,7 +131,7 @@ async def build_price_dataframe(exchange, symbols, timeframe='1d', limit=90):
 # ====================================================
 # 3. Rolling PCA Function
 # ====================================================
-def rolling_pca(df, window=30, n_components=2):
+def rolling_pca(df, window=60, n_components=2):
     """
     Compute PCA over a rolling window of the DataFrame to capture time-varying factor loadings.
     """
